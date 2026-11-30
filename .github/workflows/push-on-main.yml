@@ -89,126 +89,131 @@ jobs:
     needs: image-build
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    env:
+      # Server (arunoir) ada di belakang NAT; SSH masuk lewat Cloudflare Tunnel.
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdPVcYqanLhhuf/+u0lyhvdZp2oxrdnSdaPYlevNwlj
+      APP_DIR: /home/${{ secrets.SSH_USER }}/apps/${{ vars.APP_NAME }}
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Ensure target directory exists
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          passphrase: ${{ secrets.SSH_PASSPHRASE }}
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script: mkdir -p /home/${{ secrets.SSH_USER }}/${{ vars.APP_NAME }}
+      - name: Install cloudflared
+        run: |
+          curl -fsSL -o /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i /tmp/cloudflared.deb
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "$SSH_HOST $SSH_HOST_KEY" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host deploy
+            HostName $SSH_HOST
+            User $SSH_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            BatchMode yes
+            ProxyCommand cloudflared access ssh --hostname %h
+          EOF
+          ssh deploy 'hostname'
 
       - name: Copy docker-compose.yml
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          passphrase: ${{ secrets.SSH_PASSPHRASE }}
-          source: "docker-compose.yml"
-          target: "/home/${{ secrets.SSH_USER }}/${{ vars.APP_NAME }}"
+        run: |
+          ssh deploy "mkdir -p '$APP_DIR'"
+          scp docker-compose.yml "deploy:$APP_DIR/docker-compose.yml"
 
       - name: Set Environment Variables
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          passphrase: ${{ secrets.SSH_PASSPHRASE }}
-          script: |
-            cd /home/${{ secrets.SSH_USER }}/${{ vars.APP_NAME }}
+        run: |
+          umask 077
+          cat << 'EOF' > .env.deploy
+          APP_NAME=LemburKu
+          APP_ENV=${{ secrets.APP_ENV }}
+          APP_KEY=${{ secrets.APP_KEY }}
+          APP_DEBUG=${{ secrets.APP_DEBUG }}
+          APP_URL=${{ secrets.APP_URL }}
 
-            cat << 'EOF' > .env
-            APP_NAME=LemburKu
-            APP_ENV=${{ secrets.APP_ENV }}
-            APP_KEY=${{ secrets.APP_KEY }}
-            APP_DEBUG=${{ secrets.APP_DEBUG }}
-            APP_URL=${{ secrets.APP_URL }}
+          APP_LOCALE=id
+          APP_FALLBACK_LOCALE=en
+          APP_FAKER_LOCALE=id_ID
 
-            APP_LOCALE=id
-            APP_FALLBACK_LOCALE=en
-            APP_FAKER_LOCALE=id_ID
+          APP_MAINTENANCE_DRIVER=file
 
-            APP_MAINTENANCE_DRIVER=file
+          BCRYPT_ROUNDS=12
 
-            BCRYPT_ROUNDS=12
+          LOG_CHANNEL=stack
+          LOG_STACK=single
+          LOG_DEPRECATIONS_CHANNEL=null
+          LOG_LEVEL=debug
 
-            LOG_CHANNEL=stack
-            LOG_STACK=single
-            LOG_DEPRECATIONS_CHANNEL=null
-            LOG_LEVEL=debug
+          DB_CONNECTION=${{ secrets.DB_CONNECTION }}
+          DB_HOST=${{ secrets.DB_HOST }}
+          DB_PORT=${{ secrets.DB_PORT }}
+          DB_DATABASE=${{ secrets.DB_DATABASE }}
+          DB_USERNAME=${{ secrets.DB_USERNAME }}
+          DB_PASSWORD=${{ secrets.DB_PASSWORD }}
 
-            DB_CONNECTION=${{ secrets.DB_CONNECTION }}
-            DB_HOST=${{ secrets.DB_HOST }}
-            DB_PORT=${{ secrets.DB_PORT }}
-            DB_DATABASE=${{ secrets.DB_DATABASE }}
-            DB_USERNAME=${{ secrets.DB_USERNAME }}
-            DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+          SESSION_DRIVER=database
+          SESSION_LIFETIME=480
+          SESSION_ENCRYPT=false
+          SESSION_PATH=/
+          SESSION_DOMAIN=null
+          SESSION_SECURE_COOKIE=false
 
-            SESSION_DRIVER=database
-            SESSION_LIFETIME=480
-            SESSION_ENCRYPT=false
-            SESSION_PATH=/
-            SESSION_DOMAIN=null
-            SESSION_SECURE_COOKIE=false
+          BROADCAST_CONNECTION=log
+          FILESYSTEM_DISK=local
+          QUEUE_CONNECTION=database
 
-            BROADCAST_CONNECTION=log
-            FILESYSTEM_DISK=local
-            QUEUE_CONNECTION=database
+          CACHE_STORE=database
 
-            CACHE_STORE=database
+          MEMCACHED_HOST=127.0.0.1
 
-            MEMCACHED_HOST=127.0.0.1
+          REDIS_CLIENT=${{ secrets.REDIS_CLIENT }}
+          REDIS_HOST=${{ secrets.REDIS_HOST }}
+          REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
+          REDIS_PORT=${{ secrets.REDIS_PORT }}
 
-            REDIS_CLIENT=${{ secrets.REDIS_CLIENT }}
-            REDIS_HOST=${{ secrets.REDIS_HOST }}
-            REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
-            REDIS_PORT=${{ secrets.REDIS_PORT }}
+          MAIL_MAILER=log
+          MAIL_SCHEME=null
+          MAIL_HOST=127.0.0.1
+          MAIL_PORT=2525
+          MAIL_USERNAME=null
+          MAIL_PASSWORD=null
+          MAIL_FROM_ADDRESS="hello@example.com"
+          MAIL_FROM_NAME="${APP_NAME}"
 
-            MAIL_MAILER=log
-            MAIL_SCHEME=null
-            MAIL_HOST=127.0.0.1
-            MAIL_PORT=2525
-            MAIL_USERNAME=null
-            MAIL_PASSWORD=null
-            MAIL_FROM_ADDRESS="hello@example.com"
-            MAIL_FROM_NAME="${APP_NAME}"
+          VITE_APP_NAME="${APP_NAME}"
 
-            VITE_APP_NAME="${APP_NAME}"
+          APP_TIMEZONE=UTC
+          APP_DISPLAY_TIMEZONE=Asia/Jakarta
 
-            APP_TIMEZONE=UTC
-            APP_DISPLAY_TIMEZONE=Asia/Jakarta
+          APP_PORT=${{ secrets.APP_PORT }}
+          DB_ROOT_PASSWORD=${{ secrets.DB_ROOT_PASSWORD }}
 
-            APP_PORT=${{ secrets.APP_PORT }}
-            DB_ROOT_PASSWORD=${{ secrets.DB_ROOT_PASSWORD }}
+          KIMAI_BASE_URL=${{ secrets.KIMAI_BASE_URL }}
+          KIMAI_TAGS=${{ secrets.KIMAI_TAGS }}
+          KIMAI_ORDER_PARAM=${{ secrets.KIMAI_ORDER_PARAM }}
+          KIMAI_DEFAULT_PROJECT=${{ secrets.KIMAI_DEFAULT_PROJECT }}
 
-            KIMAI_BASE_URL=${{ secrets.KIMAI_BASE_URL }}
-            KIMAI_TAGS=${{ secrets.KIMAI_TAGS }}
-            KIMAI_ORDER_PARAM=${{ secrets.KIMAI_ORDER_PARAM }}
-            KIMAI_DEFAULT_PROJECT=${{ secrets.KIMAI_DEFAULT_PROJECT }}
-
-            KIMAI_LEAVE_ACTIVITY=${{ secrets.KIMAI_LEAVE_ACTIVITY }}
-            KIMAI_LEAVE_PROJECT=${{ secrets.KIMAI_LEAVE_PROJECT }}
-            KIMAI_LEAVE_DESCRIPTION="${{ secrets.KIMAI_LEAVE_DESCRIPTION }}"
-
-            EOF
+          KIMAI_LEAVE_ACTIVITY=${{ secrets.KIMAI_LEAVE_ACTIVITY }}
+          KIMAI_LEAVE_PROJECT=${{ secrets.KIMAI_LEAVE_PROJECT }}
+          KIMAI_LEAVE_DESCRIPTION="${{ secrets.KIMAI_LEAVE_DESCRIPTION }}"
+          EOF
+          scp .env.deploy "deploy:$APP_DIR/.env"
+          rm -f .env.deploy
 
       - name: Deploy
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          passphrase: ${{ secrets.SSH_PASSPHRASE }}
-          script: |
-            cd /home/${{ secrets.SSH_USER }}/${{ vars.APP_NAME }}
-
-            docker compose pull app nginx
-            docker compose run --rm app php artisan migrate --force
-            docker compose up -d
-            docker image prune -f
+        run: |
+          ssh deploy "bash -se" <<EOF
+          cd '$APP_DIR'
+          docker compose pull app nginx
+          docker compose run --rm app php artisan migrate --force
+          docker compose up -d
+          docker image prune -f
+          EOF
