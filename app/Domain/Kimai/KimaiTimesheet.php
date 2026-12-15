@@ -29,6 +29,8 @@ final readonly class KimaiTimesheet
         public ?int $activityId,
         /** @var array<int, string> */
         public array $tags,
+        /** Entri yang sudah diekspor dikunci Kimai: tidak bisa diubah lewat API. */
+        public bool $exported = false,
     ) {}
 
     /** @param array<string, mixed> $payload */
@@ -49,6 +51,7 @@ final readonly class KimaiTimesheet
                 fn ($tag) => (string) (is_array($tag) ? ($tag['name'] ?? '') : $tag),
                 (array) ($payload['tags'] ?? []),
             )),
+            exported: (bool) ($payload['exported'] ?? false),
         );
     }
 

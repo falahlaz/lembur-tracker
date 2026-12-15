@@ -200,7 +200,9 @@ class TimesheetUploadTest extends TestCase
     #[Test]
     public function entri_yang_sudah_ada_di_kimai_dilewati_dan_tidak_pernah_dikirim(): void
     {
-        $this->fakeKimai([$this->kimaiSlot(500, '2026-08-18', '09:00', '10:00')]);
+        $this->fakeKimai([$this->kimaiSlot(500, '2026-08-18', '09:00', '10:00', [
+            'activity' => 25, 'description' => 'Daily Meeting', 'tags' => [],
+        ])]);
 
         $upload = $this->draft();
 
@@ -231,7 +233,9 @@ class TimesheetUploadTest extends TestCase
     {
         // Justru inilah alasan pemeriksaan duplikat tidak boleh memakai filter tag
         // milik sync: entri Daily tidak bertag, tetapi tetap menempati jamnya.
-        $this->fakeKimai([$this->kimaiSlot(502, '2026-08-18', '09:00', '10:00', ['tags' => []])]);
+        $this->fakeKimai([$this->kimaiSlot(502, '2026-08-18', '09:00', '10:00', [
+            'tags' => [], 'activity' => 25, 'description' => 'Daily Meeting',
+        ])]);
 
         $this->assertSame(
             1,
@@ -247,9 +251,9 @@ class TimesheetUploadTest extends TestCase
         $this->assertCount(3, $this->kimaiPostBodies());
 
         $this->fakeKimai([
-            $this->kimaiSlot(601, '2026-08-18', '09:00', '10:00'),
-            $this->kimaiSlot(602, '2026-08-18', '10:00', '12:00'),
-            $this->kimaiSlot(603, '2026-08-18', '18:00', '20:00'),
+            $this->kimaiSlot(601, '2026-08-18', '09:00', '10:00', ['activity' => 25, 'description' => 'Daily Meeting', 'tags' => []]),
+            $this->kimaiSlot(602, '2026-08-18', '10:00', '12:00', ['activity' => 8, 'description' => 'Sprint 8 - MTA-1867', 'tags' => []]),
+            $this->kimaiSlot(603, '2026-08-18', '18:00', '20:00', ['activity' => 9, 'description' => 'Deploy rilis 9.4.0']),
         ]);
 
         $kedua = $this->kirim($this->draft());
@@ -257,6 +261,60 @@ class TimesheetUploadTest extends TestCase
         $this->assertSame(3, $kedua->count_skipped);
         $this->assertSame(0, $kedua->count_posted);
         $this->assertCount(3, $this->kimaiPostBodies(), 'Tidak boleh ada POST tambahan.');
+        $this->assertSame([], $this->kimaiPatched(), 'Isi yang sama tidak perlu diperbarui.');
+    }
+
+    #[Test]
+    public function slot_yang_sama_dengan_isi_berbeda_memperbarui_entri_kimai(): void
+    {
+        // Hari kerja yang belakangan diganti jadi cuti di workbook: slotnya sudah
+        // terisi di Kimai dengan isi lama. Dulu dilewati sebagai duplikat, sehingga
+        // perubahannya tidak pernah sampai ke Kimai.
+        $this->fakeKimai([
+            $this->kimaiSlot(701, '2026-08-18', '09:00', '10:00', ['activity' => 31, 'description' => 'Isi lama', 'tags' => []]),
+            $this->kimaiSlot(702, '2026-08-18', '10:00', '12:00', ['activity' => 8, 'description' => 'Sprint 8 - MTA-1867', 'tags' => []]),
+        ]);
+
+        $upload = $this->draft();
+
+        $berubah = $upload->entries()->where('cell_ref', 'like', '%B5')->first();
+        $this->assertSame(UploadEntryStatus::Pending, $berubah->status);
+        $this->assertSame(701, $berubah->kimai_timesheet_id);
+        $this->assertStringContainsString('akan diperbarui', (string) $berubah->skip_reason);
+        $this->assertStringContainsString('activity', (string) $berubah->skip_reason);
+        $this->assertStringContainsString('deskripsi', (string) $berubah->skip_reason);
+
+        $hasil = $this->kirim($upload);
+
+        $patches = $this->kimaiPatched();
+        $this->assertCount(1, $patches);
+        $this->assertSame(701, $patches[0]['id']);
+        $this->assertSame(25, $patches[0]['body']['activity']);
+        $this->assertSame('Daily Meeting', $patches[0]['body']['description']);
+
+        // Hanya entri Overtime yang belum ada yang di-POST; tidak ada entri ganda.
+        $this->assertCount(1, $this->kimaiPostBodies());
+        $this->assertSame(1, $hasil->count_skipped);
+        $this->assertSame(2, $hasil->count_posted);
+
+        $berubah->refresh();
+        $this->assertSame(UploadEntryStatus::Posted, $berubah->status);
+        $this->assertSame(701, $berubah->kimai_timesheet_id);
+        $this->assertStringContainsString('Diperbarui', (string) $berubah->skip_reason);
+    }
+
+    #[Test]
+    public function slot_berisi_beda_yang_sudah_diekspor_tetap_dilewati(): void
+    {
+        $this->fakeKimai([$this->kimaiSlot(801, '2026-08-18', '09:00', '10:00', [
+            'activity' => 31, 'description' => 'Isi lama', 'tags' => [], 'exported' => true,
+        ])]);
+
+        $entry = $this->draft()->entries()->where('cell_ref', 'like', '%B5')->first();
+
+        $this->assertSame(UploadEntryStatus::Skipped, $entry->status);
+        $this->assertStringContainsString('diekspor', (string) $entry->skip_reason);
+        $this->assertNull($entry->kimai_timesheet_id);
     }
 
     #[Test]

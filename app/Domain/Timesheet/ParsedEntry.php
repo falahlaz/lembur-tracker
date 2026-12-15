@@ -36,6 +36,13 @@ final class ParsedEntry
         public ?string $skipReason = null,
         public bool $overridable = false,
         public ?int $conflictingKimaiId = null,
+        /**
+         * Entri Kimai di slot yang PERSIS sama tetapi isinya berbeda: entri ini
+         * menimpanya (PATCH) alih-alih membuat entri baru di sebelahnya.
+         */
+        public ?int $updatesKimaiId = null,
+        /** Keterangan untuk entri yang tetap dikirim, misalnya apa yang akan diperbarui. */
+        public ?string $note = null,
     ) {}
 
     public function isValid(): bool
@@ -60,6 +67,16 @@ final class ParsedEntry
         $this->skipReason = $reason;
         $this->overridable = $overridable;
         $this->conflictingKimaiId = $kimaiId;
+    }
+
+    /**
+     * Slotnya sudah terisi di Kimai, tetapi isinya sudah berubah di workbook:
+     * kirim sebagai perubahan atas entri itu. Tetap postable — beda dari skip().
+     */
+    public function updateInstead(int $kimaiId, string $note): void
+    {
+        $this->updatesKimaiId = $kimaiId;
+        $this->note = $note;
     }
 
     /**
