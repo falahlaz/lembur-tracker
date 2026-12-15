@@ -6,6 +6,7 @@ use App\Enums\BalanceStatus;
 use App\Filament\Resources\LeaveClaims\LeaveClaimResource;
 use App\Filament\Resources\LeaveClaims\Tables\LeaveClaimsTable;
 use App\Models\LeaveBalance;
+use App\Models\LeaveBalanceManualUse;
 use App\Support\Format;
 use BackedEnum;
 use Filament\Actions\Action;
@@ -128,6 +129,51 @@ class CutiPengganti extends Page implements HasTable
         return $this->balanceQuery()
             ->where('status', BalanceStatus::Expired->value)
             ->find((int) $id);
+    }
+
+    /** Membatalkan tanda "Sudah saya ambil" dari daftar di tab Riwayat klaim. */
+    public function batalkanTandaAction(): Action
+    {
+        return Action::make('batalkanTanda')
+            ->label('Batalkan')
+            ->icon('heroicon-m-arrow-uturn-left')
+            ->color('danger')
+            ->link()
+            ->size('sm')
+            ->requiresConfirmation()
+            ->modalHeading('Batalkan tanda sudah diambil?')
+            ->modalDescription('Jamnya kembali terhitung hangus dan saldonya muncul lagi di tab Saldo hangus.')
+            ->modalSubmitActionLabel('Ya, batalkan')
+            ->action(function (array $arguments): void {
+                $use = $this->manualUseQuery()->find((int) ($arguments['use'] ?? 0));
+
+                if ($use === null || $use->balance === null) {
+                    Notification::make()->warning()->title('Tanda ini tidak bisa dibatalkan')->send();
+
+                    return;
+                }
+
+                $use->balance->undoManualUse($use);
+
+                Notification::make()->success()
+                    ->title('Tanda dibatalkan')
+                    ->body(Format::durasi($use->minutes).' dari lembur '.Format::tanggalPanjang($use->balance->earned_date).' kembali terhitung hangus.')
+                    ->send();
+            });
+    }
+
+    /** @return Collection<int, LeaveBalanceManualUse> */
+    public function manualUses(): Collection
+    {
+        return $this->manualUseQuery()->with('balance')->latest()->latest('id')->get();
+    }
+
+    private function manualUseQuery(): Builder
+    {
+        $user = Auth::user();
+
+        return LeaveBalanceManualUse::query()
+            ->when(! $user?->isAdmin(), fn ($q) => $q->where('user_id', $user?->id));
     }
 
     /** Tab "Riwayat klaim" memakai tabel yang sama dengan resource-nya. */

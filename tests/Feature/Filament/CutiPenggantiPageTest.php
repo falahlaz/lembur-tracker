@@ -6,6 +6,7 @@ use App\Enums\BalanceStatus;
 use App\Enums\ClaimType;
 use App\Filament\Pages\CutiPengganti;
 use App\Models\LeaveBalance;
+use App\Models\LeaveBalanceManualUse;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\Test;
@@ -160,5 +161,61 @@ class CutiPenggantiPageTest extends TestCase
         Livewire::test(CutiPengganti::class)
             ->assertSee('Kamu belum punya saldo cuti pengganti')
             ->assertDontSee('Dari lembur 12 Maret 2026');
+    }
+
+    #[Test]
+    public function tanda_sudah_diambil_tampil_di_riwayat_dan_bisa_dibatalkan(): void
+    {
+        $user = $this->employee();
+        $this->actingAs($user);
+
+        $this->logOvertime($user, '2026-01-05', '09:00', '19:00');   // 8 jam, hangus 5 Feb
+        $balance = LeaveBalance::query()->sole();
+        $balance->syncStatus();
+        $balance->save();
+
+        $page = Livewire::test(CutiPengganti::class)
+            ->call('setTab', 'hangus')
+            ->callAction('tandaiDiambil', ['jam' => 8], ['balance' => $balance->id])
+            ->assertHasNoActionErrors();
+
+        $use = LeaveBalanceManualUse::query()->sole();
+        $this->assertSame(480, $use->minutes);
+        $this->assertSame($user->id, $use->user_id);
+
+        $page->call('setTab', 'riwayat')
+            ->assertSee('Ditandai sudah diambil')
+            ->assertSee('dari lembur 5 Januari 2026')
+            ->callAction('batalkanTanda', arguments: ['use' => $use->id])
+            ->assertHasNoActionErrors()
+            ->assertDontSee('Ditandai sudah diambil')
+            ->call('setTab', 'hangus')
+            ->assertSee('kehilangan 8 jam');
+
+        $balance->refresh();
+        $this->assertSame(BalanceStatus::Expired, $balance->status);
+        $this->assertSame(480, $balance->remainingMinutes());
+        $this->assertSame(0, LeaveBalanceManualUse::query()->count());
+    }
+
+    #[Test]
+    public function tidak_bisa_membatalkan_tanda_milik_orang_lain(): void
+    {
+        $owner = $this->employee();
+        $this->logOvertime($owner, '2026-01-05', '09:00', '19:00');
+        $balance = LeaveBalance::query()->sole();
+        $balance->syncStatus();
+        $balance->save();
+        $use = $balance->recordManualUse(480);
+
+        $this->actingAs($this->employee());
+
+        Livewire::test(CutiPengganti::class)
+            ->call('setTab', 'riwayat')
+            ->assertDontSee('Ditandai sudah diambil')
+            ->callAction('batalkanTanda', arguments: ['use' => $use->id]);
+
+        $this->assertSame(BalanceStatus::Used, $balance->refresh()->status);
+        $this->assertSame(1, LeaveBalanceManualUse::query()->count());
     }
 }

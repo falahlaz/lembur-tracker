@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\DB;
 
 /** BR-12 — batch saldo. Satuan SELALU menit. */
 #[Fillable([
@@ -45,6 +46,11 @@ class LeaveBalance extends Model
     public function allocations(): HasMany
     {
         return $this->hasMany(LeaveClaimAllocation::class);
+    }
+
+    public function manualUses(): HasMany
+    {
+        return $this->hasMany(LeaveBalanceManualUse::class);
     }
 
     /** Menit yang masih bisa dialokasikan ke klaim baru. */
@@ -99,8 +105,11 @@ class LeaveBalance extends Model
      *
      * Hanya batch `expired` yang bisa dikoreksi — batch `void` dibatalkan karena
      * haknya memang gugur (BR-23), bukan karena lupa dicatat.
+     *
+     * Setiap tanda dicatat di `leave_balance_manual_uses` supaya tampil di
+     * tab Riwayat klaim dan bisa dibatalkan.
      */
-    public function recordManualUse(int $minutes): void
+    public function recordManualUse(int $minutes): LeaveBalanceManualUse
     {
         if ($this->status !== BalanceStatus::Expired) {
             throw new \DomainException('Hanya saldo hangus yang bisa ditandai sudah diambil.');
@@ -110,9 +119,32 @@ class LeaveBalance extends Model
             throw new \DomainException('Jumlah jam harus lebih dari 0 dan tidak melebihi sisa saldo.');
         }
 
-        $this->consumed_minutes += $minutes;
-        $this->syncStatus();
-        $this->save();
+        return DB::transaction(function () use ($minutes): LeaveBalanceManualUse {
+            $this->consumed_minutes += $minutes;
+            $this->syncStatus();
+            $this->save();
+
+            return $this->manualUses()->create([
+                'user_id' => $this->user_id,
+                'minutes' => $minutes,
+            ]);
+        });
+    }
+
+    /** Membatalkan satu tanda "Sudah saya ambil"; jamnya kembali terhitung hangus. */
+    public function undoManualUse(LeaveBalanceManualUse $use): void
+    {
+        if ($use->leave_balance_id !== $this->id) {
+            throw new \DomainException('Tanda ini bukan milik saldo tersebut.');
+        }
+
+        DB::transaction(function () use ($use): void {
+            $this->consumed_minutes = max(0, $this->consumed_minutes - $use->minutes);
+            $this->syncStatus();
+            $this->save();
+
+            $use->delete();
+        });
     }
 
     /** BR-14 — urutan FIFO: paling dulu hangus, lalu tanggal lembur paling awal. */

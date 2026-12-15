@@ -109,6 +109,38 @@
     @elseif ($tab === 'riwayat')
         {{ $this->table }}
 
+        @php $manualUses = $this->manualUses(); @endphp
+
+        {{-- Tanda dari tab Saldo hangus bukan klaim (tidak memakai kuota dan
+             tidak dikirim ke Kimai), jadi dicatat terpisah dari tabel di atas. --}}
+        @if ($manualUses->isNotEmpty())
+            <section class="space-y-3">
+                <div>
+                    <h2 class="text-base font-semibold text-gray-950 dark:text-white">Ditandai sudah diambil</h2>
+                    <p class="text-sm text-gray-500">Saldo hangus yang kamu tandai sudah diambil di luar aplikasi.</p>
+                </div>
+
+                <div class="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white dark:divide-white/10 dark:border-white/10 dark:bg-white/5">
+                    @foreach ($manualUses as $use)
+                        <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                            <div>
+                                <p class="font-medium tabular-nums text-gray-950 dark:text-white">
+                                    {{ Format::durasi($use->minutes) }}
+                                    <span class="font-normal text-gray-600 dark:text-gray-400">
+                                        · dari lembur {{ Format::tanggalPanjang($use->balance->earned_date) }}
+                                    </span>
+                                </p>
+                                <p class="text-sm text-gray-500">
+                                    Ditandai {{ $use->created_at->timezone(config('app.display_timezone'))->format('j M Y, H:i') }}
+                                </p>
+                            </div>
+                            {{ ($this->batalkanTandaAction)(['use' => $use->id]) }}
+                        </div>
+                    @endforeach
+                </div>
+            </section>
+        @endif
+
     @else
         @php $expired = $this->expiredBalances(); @endphp
 
