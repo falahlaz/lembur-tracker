@@ -649,10 +649,13 @@ class TimesheetUploadTest extends TestCase
     }
 
     #[Test]
-    public function ganti_project_tidak_menghidupkan_lagi_entri_yang_sudah_ada_di_kimai(): void
+    public function ganti_project_memperbarui_entri_kimai_yang_sama_bukan_mengirim_ganda(): void
     {
-        // Slot 09:00–10:00 sudah terisi di Kimai: drafnya melewati entri itu.
-        $this->fakeKimai([$this->kimaiSlot(500, '2026-08-18', '09:00', '10:00')]);
+        // Slot 09:00–10:00 sudah terisi di Kimai dengan isi yang sama persis di
+        // project 105: drafnya melewati entri itu.
+        $this->fakeKimai([$this->kimaiSlot(500, '2026-08-18', '09:00', '10:00', [
+            'activity' => 8, 'description' => 'Sprint 8 - MTA-1867', 'tags' => [],
+        ])]);
 
         $upload = $this->drafter()->draft($this->user, $this->workbookBernama(), 'Timesheet.xlsx');
 
@@ -660,8 +663,46 @@ class TimesheetUploadTest extends TestCase
         $this->assertSame(UploadEntryStatus::Skipped, $entry->status);
         $this->assertStringContainsString('#500', $entry->skip_reason);
 
-        // Activity-nya ketemu di project baru — itu tidak boleh membatalkan
-        // keputusan duplikat yang sama sekali tidak bergantung pada activity.
+        // Pindah ke project 118: slotnya tetap entri Kimai #500, tetapi isinya
+        // kini berbeda (project dan activity). Yang benar memperbarui #500 —
+        // tidak pernah POST entri kedua di jam yang sama.
+        $this->kimaiActivities = [
+            ['id' => 77, 'name' => '31_DEV_FEATURE', 'project' => 118],
+        ];
+
+        $this->drafter()->reresolveActivities($upload, 118);
+
+        $entry = $upload->entries()->firstOrFail();
+        $this->assertSame(UploadEntryStatus::Pending, $entry->status);
+        $this->assertSame(500, $entry->kimai_timesheet_id);
+        $this->assertSame(77, $entry->activity_id);
+        $this->assertStringContainsString('akan diperbarui', (string) $entry->skip_reason);
+        $this->assertSame(0, $upload->refresh()->count_skipped);
+
+        $this->kirim($upload);
+
+        $this->assertSame([], $this->kimaiPostBodies(), 'Slot yang sudah terisi tidak boleh dikirim ulang.');
+        $this->assertCount(1, $this->kimaiPatched());
+        $this->assertSame(500, $this->kimaiPatched()[0]['id']);
+        $this->assertSame(118, $this->kimaiPatched()[0]['body']['project']);
+    }
+
+    #[Test]
+    public function ganti_project_ke_isi_yang_sudah_sama_tidak_lagi_memperbarui(): void
+    {
+        // Di project 105 isinya berbeda dari Kimai #505 (yang ada di project 118),
+        // jadi drafnya hendak memperbarui #505.
+        $this->fakeKimai([$this->kimaiSlot(505, '2026-08-18', '09:00', '10:00', [
+            'activity' => 77, 'project' => 118, 'description' => 'Sprint 8 - MTA-1867', 'tags' => [],
+        ])]);
+
+        $upload = $this->drafter()->draft($this->user, $this->workbookBernama(), 'Timesheet.xlsx');
+
+        $entry = $upload->entries()->firstOrFail();
+        $this->assertSame(UploadEntryStatus::Pending, $entry->status);
+        $this->assertSame(505, $entry->kimai_timesheet_id);
+
+        // Setelah pindah ke 118 isinya identik: tidak ada yang perlu dikirim.
         $this->kimaiActivities = [
             ['id' => 77, 'name' => '31_DEV_FEATURE', 'project' => 118],
         ];
@@ -670,14 +711,32 @@ class TimesheetUploadTest extends TestCase
 
         $entry = $upload->entries()->firstOrFail();
         $this->assertSame(UploadEntryStatus::Skipped, $entry->status);
-        $this->assertStringContainsString('#500', $entry->skip_reason);
-        $this->assertSame(500, $entry->conflicting_kimai_id);
-        $this->assertSame(77, $entry->activity_id);
-        $this->assertSame(1, $upload->refresh()->count_skipped);
+        $this->assertStringContainsString('Sudah ada di Kimai (#505)', (string) $entry->skip_reason);
+        $this->assertNull($entry->kimai_timesheet_id);
+    }
 
-        $this->kirim($upload);
+    #[Test]
+    public function ganti_project_saat_kimai_mati_mempertahankan_target_pembaruan(): void
+    {
+        $this->fakeKimai([$this->kimaiSlot(506, '2026-08-18', '09:00', '10:00', [
+            'activity' => 31, 'description' => 'Isi lama', 'tags' => [],
+        ])]);
 
-        $this->assertSame([], $this->kimaiPostBodies(), 'Slot yang sudah terisi tidak boleh dikirim ulang.');
+        $upload = $this->drafter()->draft($this->user, $this->workbookBernama(), 'Timesheet.xlsx');
+        $this->assertSame(506, $upload->entries()->firstOrFail()->kimai_timesheet_id);
+
+        // Daftar activity masih bisa dibaca, tetapi daftar timesheet tidak: tanpa
+        // bukti baru, baris itu tidak boleh berubah jadi POST entri kedua.
+        $this->kimaiActivities = [
+            ['id' => 77, 'name' => '31_DEV_FEATURE', 'project' => 118],
+        ];
+        $this->kimaiTimesheetsGetStatus = 503;
+
+        $this->drafter()->reresolveActivities($upload, 118);
+
+        $entry = $upload->entries()->firstOrFail();
+        $this->assertSame(UploadEntryStatus::Pending, $entry->status);
+        $this->assertSame(506, $entry->kimai_timesheet_id);
     }
 
     #[Test]
@@ -686,8 +745,11 @@ class TimesheetUploadTest extends TestCase
         $upload = $this->drafter()->draft($this->user, $this->workbookBernama(), 'Timesheet.xlsx');
         $this->assertSame(UploadEntryStatus::Pending, $upload->entries()->firstOrFail()->status);
 
-        // Slotnya terisi SESUDAH pratinjau dibuat.
-        $this->fakeKimai([$this->kimaiSlot(510, '2026-08-18', '09:00', '10:00')]);
+        // Slotnya terisi SESUDAH pratinjau dibuat, dengan isi yang sama persis
+        // seperti yang hendak dikirim ke project baru.
+        $this->fakeKimai([$this->kimaiSlot(510, '2026-08-18', '09:00', '10:00', [
+            'activity' => 77, 'project' => 118, 'description' => 'Sprint 8 - MTA-1867', 'tags' => [],
+        ])]);
         $this->kimaiActivities = [
             ['id' => 77, 'name' => '31_DEV_FEATURE', 'project' => 118],
         ];

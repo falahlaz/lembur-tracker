@@ -427,26 +427,33 @@ class UploadDrafter
     /** @return array<string, mixed> */
     private function hasilPenilaianUlang(TimesheetUploadEntry $row, ParsedEntry $proxy, bool $duplikatDiperiksa): array
     {
-        // kimai_timesheet_id sengaja tidak disentuh: di baris pending ia berarti
-        // "perbarui entri Kimai ini", bukan "buat yang baru".
+        // kimai_timesheet_id di baris pending berarti "perbarui entri Kimai ini",
+        // bukan "buat yang baru", jadi ia mengikuti hasil pemeriksaan ULANG: slot
+        // yang tadinya identik bisa jadi berbeda karena project-nya diganti (harus
+        // PATCH, bukan POST entri kedua), dan target lama yang sudah hilang dari
+        // Kimai tidak boleh tetap di-PATCH.
         $hasil = [
             'activity_id' => $proxy->activityId,
             'status' => $proxy->isPostable()
                 ? UploadEntryStatus::Pending->value
                 : UploadEntryStatus::Skipped->value,
-            'skip_reason' => $proxy->skipReason,
+            'skip_reason' => $proxy->skipReason ?? $proxy->note,
             'overridable' => $proxy->overridable,
             'conflicting_kimai_id' => $proxy->conflictingKimaiId,
+            'kimai_timesheet_id' => $proxy->isPostable() ? $proxy->updatesKimaiId : null,
         ];
 
         if ($proxy->activityId === null) {
             return $hasil;
         }
 
-        if (! $duplikatDiperiksa && $proxy->isPostable() && $this->skipDuplikat($row)) {
-            // Kimai tidak menjawab, jadi tidak ada bukti slotnya sudah kosong.
-            // Keputusan lama tetap berlaku daripada diam-diam dibuka lagi.
-            return ['activity_id' => $proxy->activityId] + $row->only(['status', 'skip_reason', 'overridable', 'conflicting_kimai_id']);
+        if (! $duplikatDiperiksa && $proxy->isPostable() && ($this->skipDuplikat($row) || $row->kimai_timesheet_id !== null)) {
+            // Kimai tidak menjawab, jadi tidak ada bukti slotnya sudah kosong —
+            // atau bahwa entri yang hendak diperbarui sudah tidak ada. Keputusan
+            // lama tetap berlaku daripada diam-diam dibuka lagi atau berubah jadi
+            // POST entri kedua.
+            return ['activity_id' => $proxy->activityId]
+                + $row->only(['status', 'skip_reason', 'overridable', 'conflicting_kimai_id', 'kimai_timesheet_id']);
         }
 
         if ($row->status === UploadEntryStatus::Pending && $row->overridable && $proxy->overridable) {
