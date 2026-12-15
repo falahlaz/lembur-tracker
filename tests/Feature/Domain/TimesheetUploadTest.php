@@ -591,6 +591,97 @@ class TimesheetUploadTest extends TestCase
     }
 
     #[Test]
+    public function ganti_project_tidak_menghidupkan_lagi_entri_yang_sudah_ada_di_kimai(): void
+    {
+        // Slot 09:00–10:00 sudah terisi di Kimai: drafnya melewati entri itu.
+        $this->fakeKimai([$this->kimaiSlot(500, '2026-08-18', '09:00', '10:00')]);
+
+        $upload = $this->drafter()->draft($this->user, $this->workbookBernama(), 'Timesheet.xlsx');
+
+        $entry = $upload->entries()->firstOrFail();
+        $this->assertSame(UploadEntryStatus::Skipped, $entry->status);
+        $this->assertStringContainsString('#500', $entry->skip_reason);
+
+        // Activity-nya ketemu di project baru — itu tidak boleh membatalkan
+        // keputusan duplikat yang sama sekali tidak bergantung pada activity.
+        $this->kimaiActivities = [
+            ['id' => 77, 'name' => '31_DEV_FEATURE', 'project' => 118],
+        ];
+
+        $this->drafter()->reresolveActivities($upload, 118);
+
+        $entry = $upload->entries()->firstOrFail();
+        $this->assertSame(UploadEntryStatus::Skipped, $entry->status);
+        $this->assertStringContainsString('#500', $entry->skip_reason);
+        $this->assertSame(500, $entry->conflicting_kimai_id);
+        $this->assertSame(77, $entry->activity_id);
+        $this->assertSame(1, $upload->refresh()->count_skipped);
+
+        $this->kirim($upload);
+
+        $this->assertSame([], $this->kimaiPostBodies(), 'Slot yang sudah terisi tidak boleh dikirim ulang.');
+    }
+
+    #[Test]
+    public function ganti_project_memeriksa_ulang_duplikat_bukan_memercayai_hasil_lama(): void
+    {
+        $upload = $this->drafter()->draft($this->user, $this->workbookBernama(), 'Timesheet.xlsx');
+        $this->assertSame(UploadEntryStatus::Pending, $upload->entries()->firstOrFail()->status);
+
+        // Slotnya terisi SESUDAH pratinjau dibuat.
+        $this->fakeKimai([$this->kimaiSlot(510, '2026-08-18', '09:00', '10:00')]);
+        $this->kimaiActivities = [
+            ['id' => 77, 'name' => '31_DEV_FEATURE', 'project' => 118],
+        ];
+
+        $this->drafter()->reresolveActivities($upload, 118);
+
+        $entry = $upload->entries()->firstOrFail();
+        $this->assertSame(UploadEntryStatus::Skipped, $entry->status);
+        $this->assertStringContainsString('#510', $entry->skip_reason);
+    }
+
+    #[Test]
+    public function ganti_project_tetap_mengirim_bentrok_sebagian_yang_sudah_diizinkan_user(): void
+    {
+        $this->fakeKimai([$this->kimaiSlot(501, '2026-08-18', '09:30', '10:30')]);
+
+        $upload = $this->drafter()->draft($this->user, $this->workbookBernama(), 'Timesheet.xlsx');
+        $this->assertSame(1, $this->drafter()->includeOverridable($upload));
+
+        $this->kimaiActivities = [
+            ['id' => 77, 'name' => '31_DEV_FEATURE', 'project' => 118],
+        ];
+
+        $this->drafter()->reresolveActivities($upload, 118);
+
+        $this->assertSame(UploadEntryStatus::Pending, $upload->entries()->firstOrFail()->status);
+    }
+
+    #[Test]
+    public function ganti_project_tidak_menghidupkan_lagi_bentrok_di_dalam_berkas(): void
+    {
+        $upload = $this->drafter()->draft($this->user, $this->workbookBernama(), 'Timesheet.xlsx');
+
+        // Bentrok di dalam berkas ditandai parser; tidak ada hubungannya dengan
+        // activity maupun Kimai.
+        $upload->entries()->update([
+            'status' => UploadEntryStatus::Skipped->value,
+            'skip_reason' => 'Bentrok dengan Daily!B4 di berkas yang sama.',
+        ]);
+
+        $this->kimaiActivities = [
+            ['id' => 77, 'name' => '31_DEV_FEATURE', 'project' => 118],
+        ];
+
+        $this->drafter()->reresolveActivities($upload, 118);
+
+        $entry = $upload->entries()->firstOrFail();
+        $this->assertSame(UploadEntryStatus::Skipped, $entry->status);
+        $this->assertSame('Bentrok dengan Daily!B4 di berkas yang sama.', $entry->skip_reason);
+    }
+
+    #[Test]
     public function entri_format_lama_tidak_ikut_diresolusi_ulang(): void
     {
         // Sel `Activity ID: N` membawa id-nya sendiri dan tidak punya nama untuk
