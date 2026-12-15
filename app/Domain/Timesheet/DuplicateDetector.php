@@ -23,6 +23,9 @@ use Carbon\CarbonImmutable;
  */
 class DuplicateDetector
 {
+    /** Dikenali UploadDrafter saat project diganti, jadi jangan diubah di satu tempat saja. */
+    public const ALASAN_SUDAH_DIUPLOAD = 'Sudah pernah diupload dari sini.';
+
     public function __construct(private readonly KimaiClient $client) {}
 
     public function mark(User $user, ParsedWorkbook $book): DuplicateCheckResult
@@ -150,7 +153,7 @@ class DuplicateDetector
             ));
 
             if ($match !== null) {
-                $entry->skip('Sudah pernah diupload dari sini.', kimaiId: $match->kimai_timesheet_id);
+                $entry->skip(self::ALASAN_SUDAH_DIUPLOAD, kimaiId: $match->kimai_timesheet_id);
                 $found++;
             }
         }

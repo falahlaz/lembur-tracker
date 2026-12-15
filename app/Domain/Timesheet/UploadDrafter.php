@@ -25,6 +25,9 @@ use Illuminate\Support\Facades\DB;
  */
 class UploadDrafter
 {
+    /** Awalan issue saat Kimai tidak menjawab pemeriksaan duplikat; dipakai untuk menggantinya. */
+    private const ISSUE_DUPLIKAT = 'Duplikat tidak bisa diperiksa: ';
+
     public function __construct(
         private readonly WorkbookReader $reader,
         private readonly TimesheetWorkbookParser $parser,
@@ -154,7 +157,7 @@ class UploadDrafter
             $issues = array_merge($book->issues, $extraIssues);
 
             if (! $check->checked) {
-                $issues[] = 'Duplikat tidak bisa diperiksa: '.$check->unavailableReason;
+                $issues[] = self::ISSUE_DUPLIKAT.$check->unavailableReason;
             }
 
             $upload = TimesheetUpload::create([
@@ -275,6 +278,15 @@ class UploadDrafter
      * Bekerja dari baris yang sudah ada di database, jadi berkasnya TIDAK perlu
      * diunggah ulang — nama aslinya masih tersimpan di kolom activity_name.
      *
+     * Yang dinilai ulang HANYA baris yang statusnya memang bergantung pada
+     * activity atau pada pemeriksaan duplikat: yang masih pending, yang dilewati
+     * karena activity-nya tidak ketemu, dan yang dilewati DuplicateDetector.
+     * Ketiganya diresolusi ulang lalu diperiksa duplikatnya lagi dari awal —
+     * bukan memercayai hasil lama, dan bukan sekadar dibalik ke pending begitu
+     * activity-nya ketemu (yang dulu membuat slot yang sudah ada di Kimai
+     * terkirim dua kali). Baris yang dilewati karena alasan lain, seperti bentrok
+     * di dalam berkas, dibiarkan apa adanya.
+     *
      * @return array{diresolusi: int, gagal: int}
      *
      * @throws KimaiException saat Kimai tidak terjangkau — lihat catatan di bawah
@@ -283,9 +295,10 @@ class UploadDrafter
     {
         $user = $upload->user;
 
-        $rows = $upload->entries()->whereNotNull('activity_name')->get();
+        $rows = $upload->entries()->get();
+        $bernama = $rows->whereNotNull('activity_name');
 
-        if ($rows->isEmpty()) {
+        if ($bernama->isEmpty()) {
             $upload->forceFill(['project_id' => $projectId])->save();
 
             return ['diresolusi' => 0, 'gagal' => 0];
@@ -302,11 +315,16 @@ class UploadDrafter
 
         $label = $this->projectLabel($user, $projectId);
 
-        // Diperankan sebagai ParsedEntry supaya aturan pencocokannya persis sama
-        // dengan jalur analisa — bukan salinan kedua yang bisa berbeda perlahan.
+        // Diperankan sebagai ParsedEntry supaya aturan pencocokan dan pemeriksaan
+        // duplikatnya persis sama dengan jalur analisa — bukan salinan kedua yang
+        // bisa berbeda perlahan.
         $proxies = [];
 
         foreach ($rows as $row) {
+            if ($row->activity_name === null && ! $this->dinilaiUlang($row)) {
+                continue;
+            }
+
             $proxies[$row->id] = new ParsedEntry(
                 sheet: (string) $row->sheet,
                 cellRef: (string) $row->cell_ref,
@@ -314,36 +332,128 @@ class UploadDrafter
                 workDate: $row->work_date,
                 beginAt: $row->begin_at,
                 endAt: $row->end_at,
-                activityId: null,
-                activityName: (string) $row->activity_name,
+                // Sel format lama membawa id-nya sendiri; hanya nama yang diresolusi.
+                activityId: $row->activity_name === null ? $row->activity_id : null,
+                activityName: $row->activity_name,
                 description: (string) $row->description,
                 tag: $row->tag,
             );
         }
 
-        $gagal = $this->activities->resolve(array_values($proxies), $daftar, $label);
+        $gagal = $this->activities->resolve(
+            array_values(array_intersect_key($proxies, $bernama->keyBy('id')->all())),
+            $daftar,
+            $label,
+        );
 
-        DB::transaction(function () use ($rows, $proxies, $upload, $projectId) {
+        // Hanya baris yang dinilai ulang yang ikut diperiksa duplikatnya: proxy
+        // baris lain sengaja tidak membawa skip lamanya, jadi di mata detektor ia
+        // akan terlihat layak kirim.
+        $dinilai = $rows->filter(fn (TimesheetUploadEntry $row) => $this->dinilaiUlang($row))->keyBy('id');
+        $calon = array_values(array_intersect_key($proxies, $dinilai->all()));
+
+        $check = $calon === []
+            ? DuplicateCheckResult::checked(0, 0)
+            : $this->duplicates->mark($user, new ParsedWorkbook($upload->customer_id, $projectId, $calon));
+
+        DB::transaction(function () use ($rows, $proxies, $dinilai, $check, $upload, $projectId) {
             foreach ($rows as $row) {
-                $proxy = $proxies[$row->id];
+                $proxy = $proxies[$row->id] ?? null;
 
-                $row->forceFill([
-                    'activity_id' => $proxy->activityId,
-                    'status' => $proxy->activityId !== null
-                        ? UploadEntryStatus::Pending->value
-                        : UploadEntryStatus::Skipped->value,
-                    'skip_reason' => $proxy->skipReason,
-                ])->save();
+                if ($proxy === null) {
+                    continue;
+                }
+
+                if (! $dinilai->has($row->id)) {
+                    // Status dan alasannya bukan urusan activity: hanya id-nya yang
+                    // mengikuti project baru.
+                    $row->forceFill(['activity_id' => $proxy->activityId])->save();
+
+                    continue;
+                }
+
+                $row->forceFill($this->hasilPenilaianUlang($row, $proxy, $check->checked))->save();
+            }
+
+            $issues = array_values(array_filter(
+                (array) $upload->issues,
+                fn ($issue) => ! str_starts_with((string) $issue, self::ISSUE_DUPLIKAT),
+            ));
+
+            if (! $check->checked) {
+                $issues[] = self::ISSUE_DUPLIKAT.$check->unavailableReason;
             }
 
             $upload->forceFill([
                 'project_id' => $projectId,
+                'duplicates_checked' => $check->checked,
+                'issues' => $issues,
                 'count_skipped' => $upload->entries()
                     ->where('status', UploadEntryStatus::Skipped->value)->count(),
             ])->save();
         });
 
-        return ['diresolusi' => $rows->count() - $gagal, 'gagal' => $gagal];
+        return ['diresolusi' => $bernama->count() - $gagal, 'gagal' => $gagal];
+    }
+
+    /**
+     * Baris yang statusnya ditentukan oleh activity atau pemeriksaan duplikat,
+     * sehingga aman — dan perlu — dinilai ulang saat project diganti.
+     */
+    private function dinilaiUlang(TimesheetUploadEntry $row): bool
+    {
+        if ($row->status === UploadEntryStatus::Pending) {
+            return true;
+        }
+
+        if ($row->status !== UploadEntryStatus::Skipped) {
+            return false;
+        }
+
+        return $this->skipDuplikat($row)
+            // Activity yang gagal diresolusi: satu-satunya jalan baris bernama
+            // dilewati tanpa id.
+            || ($row->activity_name !== null && $row->activity_id === null);
+    }
+
+    private function skipDuplikat(TimesheetUploadEntry $row): bool
+    {
+        return $row->conflicting_kimai_id !== null || $row->skip_reason === DuplicateDetector::ALASAN_SUDAH_DIUPLOAD;
+    }
+
+    /** @return array<string, mixed> */
+    private function hasilPenilaianUlang(TimesheetUploadEntry $row, ParsedEntry $proxy, bool $duplikatDiperiksa): array
+    {
+        // kimai_timesheet_id sengaja tidak disentuh: di baris pending ia berarti
+        // "perbarui entri Kimai ini", bukan "buat yang baru".
+        $hasil = [
+            'activity_id' => $proxy->activityId,
+            'status' => $proxy->isPostable()
+                ? UploadEntryStatus::Pending->value
+                : UploadEntryStatus::Skipped->value,
+            'skip_reason' => $proxy->skipReason,
+            'overridable' => $proxy->overridable,
+            'conflicting_kimai_id' => $proxy->conflictingKimaiId,
+        ];
+
+        if ($proxy->activityId === null) {
+            return $hasil;
+        }
+
+        if (! $duplikatDiperiksa && $proxy->isPostable() && $this->skipDuplikat($row)) {
+            // Kimai tidak menjawab, jadi tidak ada bukti slotnya sudah kosong.
+            // Keputusan lama tetap berlaku daripada diam-diam dibuka lagi.
+            return ['activity_id' => $proxy->activityId] + $row->only(['status', 'skip_reason', 'overridable', 'conflicting_kimai_id']);
+        }
+
+        if ($row->status === UploadEntryStatus::Pending && $row->overridable && $proxy->overridable) {
+            // Bentrok sebagian yang sudah diizinkan lewat includeOverridable():
+            // pilihan user tidak dibatalkan hanya karena project-nya diganti.
+            $hasil['status'] = UploadEntryStatus::Pending->value;
+            $hasil['skip_reason'] = null;
+        }
+
+        return $hasil;
     }
 
     /**
