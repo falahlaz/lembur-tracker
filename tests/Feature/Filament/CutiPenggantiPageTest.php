@@ -70,6 +70,69 @@ class CutiPenggantiPageTest extends TestCase
     }
 
     #[Test]
+    public function saldo_hangus_bisa_ditandai_sudah_diambil(): void
+    {
+        $user = $this->employee();
+        $this->actingAs($user);
+
+        $this->logOvertime($user, '2026-01-05', '09:00', '19:00');   // 8 jam, hangus 5 Feb
+        $balance = LeaveBalance::query()->sole();
+        $balance->syncStatus();
+        $balance->save();
+
+        Livewire::test(CutiPengganti::class)
+            ->call('setTab', 'hangus')
+            ->assertSee('Sudah saya ambil')
+            ->callAction('tandaiDiambil', ['jam' => 8], ['balance' => $balance->id])
+            ->assertHasNoActionErrors()
+            ->assertDontSee('kehilangan');
+
+        $balance->refresh();
+        $this->assertSame(BalanceStatus::Used, $balance->status);
+        $this->assertSame(0, $balance->remainingMinutes());
+    }
+
+    #[Test]
+    public function saldo_hangus_bisa_ditandai_diambil_sebagian(): void
+    {
+        $user = $this->employee();
+        $this->actingAs($user);
+
+        $this->logOvertime($user, '2026-01-05', '09:00', '19:00');   // 8 jam
+        $balance = LeaveBalance::query()->sole();
+        $balance->syncStatus();
+        $balance->save();
+
+        Livewire::test(CutiPengganti::class)
+            ->call('setTab', 'hangus')
+            ->callAction('tandaiDiambil', ['jam' => 4], ['balance' => $balance->id])
+            ->assertHasNoActionErrors()
+            ->assertSee('kehilangan 4 jam');
+
+        $balance->refresh();
+        $this->assertSame(BalanceStatus::Expired, $balance->status);
+        $this->assertSame(240, $balance->remainingMinutes());
+    }
+
+    #[Test]
+    public function tidak_bisa_menandai_saldo_hangus_milik_orang_lain(): void
+    {
+        $owner = $this->employee();
+        $this->logOvertime($owner, '2026-01-05', '09:00', '19:00');
+        $balance = LeaveBalance::query()->sole();
+        $balance->syncStatus();
+        $balance->save();
+
+        $this->actingAs($this->employee());
+
+        Livewire::test(CutiPengganti::class)
+            ->call('setTab', 'hangus')
+            ->callAction('tandaiDiambil', ['jam' => 8], ['balance' => $balance->id]);
+
+        $this->assertSame(BalanceStatus::Expired, $balance->refresh()->status);
+    }
+
+    #[Test]
     public function tab_riwayat_menampilkan_klaim(): void
     {
         $user = $this->employee();

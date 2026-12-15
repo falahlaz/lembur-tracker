@@ -9,6 +9,8 @@ use App\Models\LeaveBalance;
 use App\Support\Format;
 use BackedEnum;
 use Filament\Actions\Action;
+use Filament\Forms\Components\TextInput;
+use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Concerns\InteractsWithTable;
@@ -63,6 +65,69 @@ class CutiPengganti extends Page implements HasTable
                 ->icon('heroicon-m-plus')
                 ->url(fn () => LeaveClaimResource::getUrl('create')),
         ];
+    }
+
+    /**
+     * Koreksi untuk saldo yang tercatat hangus padahal cutinya sudah diambil
+     * di luar aplikasi. Dipanggil per kartu dari tab "Saldo hangus".
+     */
+    public function tandaiDiambilAction(): Action
+    {
+        return Action::make('tandaiDiambil')
+            ->label('Sudah saya ambil')
+            ->icon('heroicon-m-check')
+            ->link()
+            ->size('sm')
+            ->modalHeading('Tandai saldo sudah diambil')
+            ->modalDescription('Pakai ini kalau cutinya sebenarnya sudah kamu ambil tapi belum tercatat di sini. Jam yang ditandai tidak lagi dihitung hangus.')
+            ->modalSubmitActionLabel('Simpan')
+            ->fillForm(function (array $arguments): array {
+                $balance = $this->findExpiredBalance($arguments['balance'] ?? null);
+
+                return ['jam' => $balance ? $balance->remainingMinutes() / 60 : null];
+            })
+            ->schema(fn (array $arguments): array => [
+                TextInput::make('jam')
+                    ->label('Jam yang sudah diambil')
+                    ->numeric()
+                    ->step(0.5)
+                    ->minValue(0.5)
+                    ->maxValue(fn () => ($this->findExpiredBalance($arguments['balance'] ?? null)?->remainingMinutes() ?? 0) / 60)
+                    ->suffix('jam')
+                    ->helperText('Isi sebagian kalau yang diambil tidak semuanya; sisanya tetap terhitung hangus.')
+                    ->required(),
+            ])
+            ->action(function (array $data, array $arguments): void {
+                $balance = $this->findExpiredBalance($arguments['balance'] ?? null);
+
+                if ($balance === null) {
+                    Notification::make()->warning()->title('Saldo ini tidak bisa diubah')->send();
+
+                    return;
+                }
+
+                $minutes = (int) round(((float) $data['jam']) * 60);
+
+                try {
+                    $balance->recordManualUse($minutes);
+                } catch (\DomainException $e) {
+                    Notification::make()->danger()->title('Gagal menyimpan')->body($e->getMessage())->send();
+
+                    return;
+                }
+
+                Notification::make()->success()
+                    ->title('Saldo ditandai sudah diambil')
+                    ->body(Format::durasi($minutes).' dari lembur '.Format::tanggalPanjang($balance->earned_date).' tidak lagi dihitung hangus.')
+                    ->send();
+            });
+    }
+
+    private function findExpiredBalance(mixed $id): ?LeaveBalance
+    {
+        return $this->balanceQuery()
+            ->where('status', BalanceStatus::Expired->value)
+            ->find((int) $id);
     }
 
     /** Tab "Riwayat klaim" memakai tabel yang sama dengan resource-nya. */

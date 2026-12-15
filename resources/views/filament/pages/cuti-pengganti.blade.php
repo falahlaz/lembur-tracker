@@ -143,6 +143,11 @@
                         <p class="mt-1 text-sm text-gray-500">
                             Hangus {{ Format::tanggalPanjang($balance->expires_at) }}
                         </p>
+                        @if ($balance->status === \App\Enums\BalanceStatus::Expired)
+                            <div class="mt-3">
+                                {{ ($this->tandaiDiambilAction)(['balance' => $balance->id]) }}
+                            </div>
+                        @endif
                     </div>
                 @endforeach
             </div>
