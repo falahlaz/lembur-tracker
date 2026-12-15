@@ -214,6 +214,11 @@ jobs:
           cd '$APP_DIR'
           docker compose pull app nginx
           docker compose run --rm app php artisan migrate --force
+          # Hasil compile Blade tinggal di volume storage dan ikut bertahan
+          # antar-deploy. Berkas view dari image baru bisa punya mtime lebih tua
+          # dari hasil compile lama, sehingga Laravel tetap memakai yang lama
+          # dan halaman tidak berubah meski kode sudah terdeploy.
+          docker compose run --rm app php artisan view:clear
           docker compose up -d
           docker image prune -f
           EOF
