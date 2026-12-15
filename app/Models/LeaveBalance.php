@@ -91,6 +91,30 @@ class LeaveBalance extends Model
         };
     }
 
+    /**
+     * Saldo yang tercatat hangus padahal cutinya sudah diambil di luar aplikasi
+     * (misalnya langsung lewat atasan / HR tanpa klaim di sini). Menit yang
+     * disebut dipindah ke `consumed_minutes`; bila semuanya terpakai statusnya
+     * jadi `used`, kalau baru sebagian sisanya tetap terhitung hangus.
+     *
+     * Hanya batch `expired` yang bisa dikoreksi — batch `void` dibatalkan karena
+     * haknya memang gugur (BR-23), bukan karena lupa dicatat.
+     */
+    public function recordManualUse(int $minutes): void
+    {
+        if ($this->status !== BalanceStatus::Expired) {
+            throw new \DomainException('Hanya saldo hangus yang bisa ditandai sudah diambil.');
+        }
+
+        if ($minutes <= 0 || $minutes > $this->remainingMinutes()) {
+            throw new \DomainException('Jumlah jam harus lebih dari 0 dan tidak melebihi sisa saldo.');
+        }
+
+        $this->consumed_minutes += $minutes;
+        $this->syncStatus();
+        $this->save();
+    }
+
     /** BR-14 — urutan FIFO: paling dulu hangus, lalu tanggal lembur paling awal. */
     public function scopeFifo(Builder $query): Builder
     {
