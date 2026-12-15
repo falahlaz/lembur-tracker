@@ -141,7 +141,7 @@ class UploadDrafter
         int $projectId,
         array $extraIssues = [],
     ): TimesheetUpload {
-        $check = $this->duplicates->mark($user, $book);
+        $check = $this->duplicates->mark($user, $book, $projectId);
 
         return DB::transaction(function () use ($user, $book, $check, $label, $hash, $source, $projectId, $extraIssues) {
             // Satu draf per orang. Draf lama yang ditinggalkan dibatalkan, bukan
@@ -194,9 +194,12 @@ class UploadDrafter
                     'status' => $entry->isPostable()
                         ? UploadEntryStatus::Pending->value
                         : UploadEntryStatus::Skipped->value,
-                    'skip_reason' => $entry->skipReason ?: ($entry->errors[0] ?? null),
+                    'skip_reason' => $entry->skipReason ?: ($entry->errors[0] ?? null) ?: $entry->note,
                     'overridable' => $entry->overridable,
                     'conflicting_kimai_id' => $entry->conflictingKimaiId,
+                    // Terisi sebelum dikirim = entri ini memperbarui timesheet Kimai
+                    // yang sudah ada (PATCH), bukan membuat yang baru.
+                    'kimai_timesheet_id' => $entry->isPostable() ? $entry->updatesKimaiId : null,
                 ]);
             }
 

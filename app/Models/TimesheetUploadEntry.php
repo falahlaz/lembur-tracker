@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 #[Fillable([
     'timesheet_upload_id', 'user_id', 'sheet', 'cell_ref', 'slot_label', 'work_date',
     'begin_at', 'end_at', 'duration_minutes', 'activity_id', 'activity_name', 'description', 'tag',
-    'status', 'skip_reason', 'overridable', 'conflicting_kimai_id',
+    'status', 'skip_reason', 'overridable', 'conflicting_kimai_id', 'kimai_timesheet_id',
 ])]
 class TimesheetUploadEntry extends Model
 {

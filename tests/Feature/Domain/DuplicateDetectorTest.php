@@ -76,7 +76,9 @@ class DuplicateDetectorTest extends TestCase
         $user = $this->kimaiUser();
         $book = $this->book();
         $this->sudahPernahTerkirim($user, $book);
-        $this->fakeKimai([$this->kimaiSlot(900001, '2026-11-03', '18:00', '19:00')]);
+        $this->fakeKimai([$this->kimaiSlot(900001, '2026-11-03', '18:00', '19:00', [
+            'activity' => 25, 'description' => 'x',
+        ])]);
 
         app(DuplicateDetector::class)->mark($user, $book);
 
@@ -97,5 +99,36 @@ class DuplicateDetectorTest extends TestCase
         $this->assertFalse($hasil->checked);
         $this->assertSame(1, $hasil->localConflicts);
         $this->assertSame('Sudah pernah diupload dari sini.', $book->entries[0]->skipReason);
+    }
+
+    #[Test]
+    public function beda_akhir_baris_dan_spasi_bukan_perubahan(): void
+    {
+        $user = $this->kimaiUser();
+        $book = $this->book();
+        $this->fakeKimai([$this->kimaiSlot(900002, '2026-11-03', '18:00', '19:00', [
+            'activity' => 25, 'description' => "x  \r\n",
+        ])]);
+
+        app(DuplicateDetector::class)->mark($user, $book);
+
+        $this->assertStringContainsString('Sudah ada di Kimai', (string) $book->entries[0]->skipReason);
+        $this->assertNull($book->entries[0]->updatesKimaiId);
+    }
+
+    #[Test]
+    public function tag_overtime_yang_hilang_di_kimai_dianggap_perubahan(): void
+    {
+        $user = $this->kimaiUser();
+        $book = $this->book();
+        $this->fakeKimai([$this->kimaiSlot(900003, '2026-11-03', '18:00', '19:00', [
+            'activity' => 25, 'description' => 'x', 'tags' => [],
+        ])]);
+
+        app(DuplicateDetector::class)->mark($user, $book);
+
+        $this->assertTrue($book->entries[0]->isPostable());
+        $this->assertSame(900003, $book->entries[0]->updatesKimaiId);
+        $this->assertStringContainsString('tag', (string) $book->entries[0]->note);
     }
 }

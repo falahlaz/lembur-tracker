@@ -25,8 +25,13 @@ class DuplicateDetector
 {
     public function __construct(private readonly KimaiClient $client) {}
 
-    public function mark(User $user, ParsedWorkbook $book): DuplicateCheckResult
+    /**
+     * @param  int|null  $projectId  project tujuan upload; null = project dari workbook.
+     */
+    public function mark(User $user, ParsedWorkbook $book, ?int $projectId = null): DuplicateCheckResult
     {
+        $projectId ??= $book->projectId ?? (int) config('kimai.default_project');
+
         $entries = $book->postable();
 
         if ($entries === []) {
@@ -55,14 +60,14 @@ class DuplicateDetector
             return DuplicateCheckResult::unavailable($e->userMessage(), $this->markPreviouslyPosted($user, $entries));
         }
 
-        return DuplicateCheckResult::checked($this->markAgainstKimai($entries, $existing), 0);
+        return DuplicateCheckResult::checked($this->markAgainstKimai($entries, $existing, $projectId), 0);
     }
 
     /**
      * @param  array<int, ParsedEntry>  $entries
      * @param  array<int, KimaiTimesheet>  $existing
      */
-    private function markAgainstKimai(array $entries, array $existing): int
+    private function markAgainstKimai(array $entries, array $existing, int $projectId): int
     {
         $occupied = [];
 
@@ -72,6 +77,7 @@ class DuplicateDetector
                 // Timer yang belum berhenti dianggap masih berjalan sampai sekarang.
                 'end' => ($entry->end ?? CarbonImmutable::now(config('kimai.timezone')))->getTimestamp(),
                 'id' => $entry->id,
+                'entry' => $entry,
             ];
         }
 
@@ -90,8 +96,35 @@ class DuplicateDetector
 
             foreach ($occupied as $slot) {
                 if ($slot['begin'] === $begin && $slot['end'] === $end) {
-                    $entry->skip("Sudah ada di Kimai (#{$slot['id']}).", kimaiId: $slot['id']);
-                    $found++;
+                    $berubah = $this->changedFields($entry, $slot['entry'], $projectId);
+
+                    // Slot yang sama, isi yang sama: memang duplikat.
+                    if ($berubah === []) {
+                        $entry->skip("Sudah ada di Kimai (#{$slot['id']}).", kimaiId: $slot['id']);
+                        $found++;
+
+                        continue 2;
+                    }
+
+                    // Slot yang sama tetapi isinya sudah diubah di workbook (mis. hari
+                    // kerja yang belakangan jadi cuti). Melewatinya berarti perubahan
+                    // itu tidak pernah sampai ke Kimai; membuat entri baru berarti
+                    // jam ganda. Yang benar: perbarui entri yang sudah ada.
+                    if ($slot['entry']->exported) {
+                        $entry->skip(
+                            "Sudah ada di Kimai (#{$slot['id']}) dengan isi berbeda, tetapi sudah diekspor "
+                            .'sehingga tidak bisa diubah lewat upload.',
+                            kimaiId: $slot['id'],
+                        );
+                        $found++;
+
+                        continue 2;
+                    }
+
+                    $entry->updateInstead(
+                        $slot['id'],
+                        "Isinya berbeda dari Kimai #{$slot['id']} (".implode(', ', $berubah).') — akan diperbarui.',
+                    );
 
                     continue 2;
                 }
@@ -156,6 +189,46 @@ class DuplicateDetector
         }
 
         return $found;
+    }
+
+    /**
+     * Field mana yang berbeda antara isi workbook dan entri Kimai di slot yang sama.
+     *
+     * Tag hanya diperiksa ke satu arah: tag dari workbook yang belum ada di Kimai.
+     * Tag tambahan di Kimai tidak dianggap perubahan — PATCH tanpa `tags` toh tidak
+     * menghapusnya, dan `tags` kosong ditolak Kimai.
+     *
+     * @return array<int, string>
+     */
+    private function changedFields(ParsedEntry $entry, KimaiTimesheet $kimai, int $projectId): array
+    {
+        $berubah = [];
+
+        if ($kimai->projectId !== $projectId) {
+            $berubah[] = 'project';
+        }
+
+        if ($kimai->activityId !== (int) $entry->activityId) {
+            $berubah[] = 'activity';
+        }
+
+        if ($this->normalize($kimai->description) !== $this->normalize($entry->description)) {
+            $berubah[] = 'deskripsi';
+        }
+
+        if (filled($entry->tag) && ! $kimai->hasAnyTag([(string) $entry->tag])) {
+            $berubah[] = 'tag';
+        }
+
+        return $berubah;
+    }
+
+    /** Beda akhir baris dan spasi di ujung baris bukan perubahan isi. */
+    private function normalize(string $text): string
+    {
+        $lines = preg_split('/\R/u', $text) ?: [$text];
+
+        return trim(implode("\n", array_map(rtrim(...), $lines)));
     }
 
     private function key(int $begin, int $end, int $activity): string

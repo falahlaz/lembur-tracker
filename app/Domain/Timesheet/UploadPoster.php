@@ -52,13 +52,22 @@ class UploadPoster
         try {
             foreach ($upload->pendingEntries()->orderBy('begin_at')->orderBy('id')->cursor() as $entry) {
                 try {
-                    $created = $this->client->createTimesheet($token, $entry->toKimaiPayload($project));
+                    // kimai_timesheet_id pada entri yang masih pending berarti slot
+                    // ini sudah terisi di Kimai dengan isi lama: perbarui entri itu,
+                    // jangan buat entri kedua di jam yang sama.
+                    $target = $entry->kimai_timesheet_id;
+
+                    if ($target !== null) {
+                        $this->client->updateTimesheet($token, $target, $entry->toKimaiPayload($project));
+                    } else {
+                        $created = $this->client->createTimesheet($token, $entry->toKimaiPayload($project));
+                    }
 
                     $entry->forceFill([
                         'status' => UploadEntryStatus::Posted->value,
-                        'kimai_timesheet_id' => $created['id'] ?? null,
+                        'kimai_timesheet_id' => $target ?? ($created['id'] ?? null),
                         'posted_at' => now(),
-                        'skip_reason' => null,
+                        'skip_reason' => $target !== null ? "Diperbarui di Kimai (#{$target})." : null,
                     ])->save();
                 } catch (KimaiRejectedRequest $e) {
                     // 4xx validasi: masalahnya ada pada entri INI — activity id
