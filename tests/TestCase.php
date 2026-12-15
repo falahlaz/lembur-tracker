@@ -248,8 +248,8 @@ abstract class TestCase extends BaseTestCase
                     return $this->respondToKimaiPatch($request->url(), $request->data());
                 }
 
-                if ($this->kimaiGetStatus !== null) {
-                    return Http::response('', $this->kimaiGetStatus);
+                if (($this->kimaiGetStatus ?? $this->kimaiTimesheetsGetStatus) !== null) {
+                    return Http::response('', $this->kimaiGetStatus ?? $this->kimaiTimesheetsGetStatus);
                 }
 
                 $size = (int) config('kimai.page_size');
@@ -341,6 +341,9 @@ abstract class TestCase extends BaseTestCase
      * tetap menang (lihat catatan di fakeKimai()).
      */
     protected ?int $kimaiGetStatus = null;
+
+    /** Seperti $kimaiGetStatus, tetapi hanya untuk GET daftar timesheet. */
+    protected ?int $kimaiTimesheetsGetStatus = null;
 
     /** @var array<int, array<string, mixed>> body setiap POST yang tertangkap, berurutan */
     protected array $kimaiPosts = [];
