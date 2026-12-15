@@ -83,6 +83,9 @@ class CutiPenggantiPageTest extends TestCase
         Livewire::test(CutiPengganti::class)
             ->call('setTab', 'hangus')
             ->assertSee('Sudah saya ambil')
+            // Halaman ber-tabel hanya merender wadah modal lewat tabelnya; di
+            // tab ini tabel tidak tampil, jadi wadahnya harus disediakan view.
+            ->assertSeeHtml('wire:partial="action-modals"')
             ->callAction('tandaiDiambil', ['jam' => 8], ['balance' => $balance->id])
             ->assertHasNoActionErrors()
             ->assertDontSee('kehilangan');
