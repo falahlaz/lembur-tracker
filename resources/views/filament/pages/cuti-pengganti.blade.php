@@ -153,4 +153,11 @@
             </div>
         @endif
     @endif
+
+    {{-- Halaman yang memakai tabel menyerahkan wadah modal aksi ke tabelnya,
+         padahal tabel hanya dirender di tab "Riwayat klaim". Tanpa baris ini
+         modal "Sudah saya ambil" di tab lain dikirim server tapi tidak punya
+         tempat mendarat, jadi klik tombolnya tampak tidak melakukan apa-apa.
+         Komponen ini menjaga dirinya sendiri agar tidak dirender dua kali. --}}
+    <x-filament-actions::modals />
 </x-filament-panels::page>
