@@ -213,7 +213,8 @@ jobs:
           ssh deploy "bash -se" <<EOF
           cd '$APP_DIR'
           docker compose pull app nginx
-          docker compose run --rm app php artisan migrate --force
+          # -T dan </dev/null: tanpa ini compose run ikut membaca stdin dan memakan sisa script ini.
+          docker compose run --rm -T app php artisan migrate --force </dev/null
           docker compose up -d
           docker image prune -f
           EOF
